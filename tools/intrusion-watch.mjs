@@ -539,7 +539,7 @@ async function checkBrain() {
   const [{ data: reg }, { data: hbs }] = await Promise.all([brain.from("agent_registry").select("agent_name"), brain.from("agent_heartbeats").select("agent_name,reported_at")]);
   const known = new Set((reg || []).map((r) => r.agent_name));
   const unknown = (hbs || []).filter((h) => !known.has(h.agent_name) && ago(h.reported_at) < 1440).map((h) => h.agent_name);
-  for (const u of unknown) await page(`brain:agent:${u}`, "⚠️", `unregistered agent heartbeating: ${u}`, "Something is using a neo-brain key under a name that is not in agent_registry. Find the process, or register it.", { cooldownH: 24 });
+  for (const u of unknown) await page(`brain:agent:${u}`, "⚠️", `a program called "${u}" is running but isn't on our list of known programs`, "Not urgent, and usually harmless: most often it's one of our own new programs that nobody added to the list. Forward this to Claude Code and it will find the program and add it. If Claude can't match it to anything of ours, treat it as real and tell me.", { cooldownH: 24 });
   out.unknown_agents = unknown;
   try {
     const r = await fetch(`${BRAIN_URL}/auth/v1/admin/users?per_page=10`, { headers: { apikey: SR_KEY, Authorization: `Bearer ${SR_KEY}` }, signal: AbortSignal.timeout(8000) });

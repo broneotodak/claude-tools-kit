@@ -330,6 +330,8 @@ node ~/Projects/claude-tools-kit/tools/save-memory.js \
 
 Tag `category: shared_infra_change` so future sessions can search-filter. List affected tables and agents in the body.
 
+**New agent / worker / pm2 service: register it in the same change.** Before you call a deploy done, insert its row in `agent_registry` (name, host, type, repo). intrusion-watch pages Neo on WhatsApp for any heartbeating name that is missing from the registry (the `studio-local-worker` false alarm, 1 Dec 2026, was exactly this). Check with: `select agent_name from agent_registry where agent_name = '<name>'`.
+
 **Conflict mid-session.** If you notice another session's recent change conflicts with your plan: **stop**, read the other session's most recent shared_infra_change memory, ask Neo whether to merge or sequence — don't ship in parallel without explicit reconciliation.
 
 **Safety net.** `tools/stuck-command-monitor.js` runs on CLAW cron every 5 min and alerts Neo via Siti `/api/send` when `agent_commands` are stuck `pending > 10min` or `running > 15min`. This catches cross-session races in <5 min instead of 1+ hour. Don't rely on the monitor as a substitute for pre-flight discipline — it's the last line, not the first.
