@@ -37,6 +37,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { funnelExposed } from "./funnel-exposed.mjs";
 import { tierFor, wireLabel } from "./iw-tier.mjs";
+import { plainify } from "./iw-plain.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -234,6 +235,10 @@ async function page(key, emoji, signal, body, { cooldownH = 6, level = "warning"
   // Siti's list_alerts reads `box` first, so "sentinel silent on bandung" proposes bandung, never edgexpert.
   const box = host || (key.startsWith("silent:sentinel-") ? key.slice("silent:sentinel-".length) : null);
   const boxMeta = box ? { box } : {};
+  // Everyday-English layer (1 Dec 2026): headline + what it means + what to do on top, the original technical text below.
+  // Key-based, so snooze / tiering / cooldown are untouched; a key with no rule passes through unchanged.
+  const plain = plainify({ key, level, host: box, signal, body });
+  signal = plain.signal; body = plain.body;
   if (!dry && (isSnoozable({ key, level }) || hostDownSnoozable({ key, host: box, level }))) {
     // level MUST travel with the subject: pickSnooze re-checks the critical rule itself (v2.1 — without it an
     // agent:/check: note reached a critical silence page through the plain branch).
@@ -280,7 +285,7 @@ async function page(key, emoji, signal, body, { cooldownH = 6, level = "warning"
   }
   // Critical pages ALWAYS also go by SMS (a WhatsApp 200 is not a delivery); any page goes by SMS when WhatsApp failed.
   if (level === "critical" || !delivered) {
-    const s = await sendSMS(`${header(emoji, signal)}\n${body}`.replace(/\n\[~[^\]]*\]/, ""));
+    const s = await sendSMS(`${header(emoji, signal)}\n${plain.short}`.replace(/\n\[~[^\]]*\]/, ""));
     if (s.ok) delivered = true; else console.error(`[${ME}] SMS failed (${s.why})`);
   }
   if (!delivered) {
