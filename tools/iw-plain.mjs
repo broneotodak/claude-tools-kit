@@ -116,8 +116,8 @@ const RULES = [
   })],
   [(k) => k === "siti:line", () => ({
     headline: "Siti's WhatsApp is down",
-    means: "Siti cannot send or receive WhatsApp right now, which is why this reached you by email.",
-    todo: "Ask Claude Code to bring it back.",
+    means: "Siti cannot send or receive WhatsApp right now, so this came by text and e-mail instead of through her.",
+    todo: "Check that her SIM is in the Oppo with WhatsApp signed in. If WhatsApp says she was logged out, tell Claude Code to re-link her (it needs a QR scan).",
   })],
   [(k) => k.startsWith("vault:unknown:"), () => ({
     headline: "Our password safe was opened by a key we do not know",
