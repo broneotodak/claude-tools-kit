@@ -24,3 +24,11 @@ test("the line watcher's own logged_out counts; a silent watcher is stale; nothi
   assert.match(sitiLineState({ now: NOW, wl: { reported_at: at(45), meta: { line_state: "up" } } }).state, /^stale \(45 min\)$/);
   assert.match(sitiLineState({ now: NOW }).state, /^stale/);
 });
+
+test("right after log rotation the watcher says 'unknown' (no log lines): not an outage while the sender answers healthy", () => {
+  const healthy = { reported_at: at(2), meta: { line_state: "unknown", reason: "no recognizable log events", healthz: { ok: true, wacli: true, logged_out: false } } };
+  assert.equal(sitiLineState({ now: NOW, wl: healthy }).state, "up");
+  const noHealth = { reported_at: at(2), meta: { line_state: "unknown", healthz: null } };
+  assert.equal(sitiLineState({ now: NOW, wl: noHealth }).state, "unknown");
+  assert.equal(sitiLineState({ now: NOW, wl: { reported_at: at(2), meta: { line_state: "unknown", healthz: { wacli: true, logged_out: true } } } }).state, "unknown");
+});

@@ -11,5 +11,8 @@ export function sitiLineState({ wl, si, now = Date.now() } = {}) {
   const age = mins(wl?.reported_at, now);
   if (age > 20) return { state: `stale (${Number.isFinite(age) ? age : '?'} min)`, loggedOut: false, detail: 'the line watcher has stopped reporting' };
   const st = wl?.meta?.line_state || '?';
+  // 'unknown' = the watcher found no recognisable log lines (right after log rotation the logs are empty). If the sender itself
+  // answers healthy, that is not an outage: never page (critical SMS) for it.
+  if (st === 'unknown' && wl?.meta?.healthz?.wacli === true && wl?.meta?.healthz?.logged_out !== true) return { state: 'up', loggedOut: false, detail: 'no recent log lines, sender healthy' };
   return { state: st, loggedOut: st === 'logged_out', detail: st === 'up' ? '' : (wl?.meta?.reason || '') };
 }
