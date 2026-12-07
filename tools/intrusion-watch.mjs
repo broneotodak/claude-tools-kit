@@ -38,6 +38,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { funnelExposed } from "./funnel-exposed.mjs";
 import { tierFor, wireLabel } from "./iw-tier.mjs";
 import { plainify } from "./iw-plain.mjs";
+import { bulkLimit } from "./iw-vault-limit.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -574,7 +575,7 @@ async function checkBrain() {
 }
 
 // ── 7. vault reads (credential_reads, logged by get_credential since 2026-10-02) ─
-// Config: registry meta.vault = { bulk_distinct: 25, never_read: ["netlify_v2", ...], learn_days: 7 }.
+// Config: registry meta.vault = { bulk_distinct: 25, bulk_by_key: { edge: 40 }, never_read: ["netlify_v2", ...], learn_days: 7 }.
 // Learned pairs (key -> secrets it reads) live in state.vault_pairs; a pair seen for the first
 // time AFTER the learning window pages once (warning). Unknown keys / bulk sweeps / a key that
 // must never read the vault page at once (critical).
@@ -606,8 +607,8 @@ async function checkVaultReads() {
     const list = fmtList([...k.secrets]);
     if (who.startsWith("UNKNOWN:")) {
       await page(`vault:unknown:${who}`, "🚨", "vault read by an UNKNOWN key", `A key that is not one of our named machine keys just read ${k.secrets.size} secret(s) from the vault.\nFrom: ${ips || "?"}\n${list}\nIf no new machine key was made today: delete unknown keys in the Supabase dashboard (neo-brain → API keys) NOW, then rotate the secrets listed.`, { level: "critical", cooldownH: 1 });
-    } else if (k.secrets.size > (cfg.human_keys.includes(who) ? cfg.human_bulk : cfg.bulk_distinct)) {
-      await page(`vault:bulk:${who}`, "🚨", `vault SWEEP by ${who}: ${k.secrets.size} secrets in one run`, `Key "${who}" read ${k.secrets.size} different secrets within ~10 minutes (normal is a handful). This is what a thief does.\nFrom: ${ips || "?"}\n${list}\nIf this is not you: delete the "${who}" key in the Supabase dashboard (neo-brain → API keys), then rotate.`, { level: "critical", cooldownH: 1 });
+    } else if (k.secrets.size > bulkLimit(cfg, who)) {
+      await page(`vault:bulk:${who}`, "🚨", `vault SWEEP by ${who}: ${k.secrets.size} secrets in one run`, `Key "${who}" read ${k.secrets.size} different secrets within ~10 minutes (this key's alarm line is ${bulkLimit(cfg, who)}). A thief copies everything; a scheduled batch repeats the same set.\nFrom: ${ips || "?"}\n${list}\nIf this is not you: delete the "${who}" key in the Supabase dashboard (neo-brain → API keys), then rotate.`, { level: "critical", cooldownH: 1 });
     } else if (cfg.never_read.includes(who)) {
       await page(`vault:never:${who}`, "🚨", `vault read by "${who}", which must never read it`, `Rule: internet-facing processes never read the vault (Rules.md #17). Key "${who}" read:\n${list}\nFrom: ${ips || "?"}`, { level: "critical", cooldownH: 3 });
     } else if (who === "direct-sql") {
