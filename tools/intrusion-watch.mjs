@@ -40,6 +40,7 @@ import { tierFor, wireLabel } from "./iw-tier.mjs";
 import { plainify } from "./iw-plain.mjs";
 import { bulkLimit } from "./iw-vault-limit.mjs";
 import { sitiLineState } from "./iw-siti-line.mjs";
+import { outboundLine } from "./iw-outbound-line.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -756,6 +757,7 @@ function dailyText(sent) {
   lines.push(`GitHub: ${state.last_github?.status || "?"}${state.last_github?.keys != null ? ` (${state.last_github.keys} keys, ${state.last_github.public} public repos)` : ""} · Hetzner: ${state.last_hetzner?.status || "?"}${state.last_hetzner?.servers != null ? ` (${state.last_hetzner.servers} servers)` : ""}`);
   const b = state.last_brain || {};
   const vr = Object.entries(state.daily_vault_reads || {}).sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}`);
+  lines.push(outboundLine(state.last_outbound?.sum, state.last_outbound?.hb));
   lines.push(`Vault reads 24h: ${vr.length ? vr.join(" · ") : "none logged"}${state.last_vault?.learning ? " (learning week — new key/secret pairs noted, not paged)" : ""}`);
   const ln = state.last_lanes?.lanes || {};
   lines.push(`Lanes ${state.last_lanes?.window_h || 48}h (done/total): ${Object.entries(ln).map(([k, v]) => `${k.replace("run_dev_task", "dev").replace("run_task", "hands")} ${v}`).join(" · ") || "no jobs"} · self-repair last: ${state.last_lanes?.self_repair_last || "?"}`);
@@ -881,6 +883,14 @@ async function main() {
     state.last_spend = await checkSpend();
     state.last_tokens = await checkTokens();
     state.last_doors = await checkDoors();
+  }
+  // The numbers behind the daily "Siti sent 24h" line (the record of everything Siti's number sent). Read at daily time only.
+  if (mode === "daily") {
+    try {
+      const { data: sum, error } = await brain.rpc("outbound_daily_summary");
+      const { data: sh } = await brain.from("agent_heartbeats").select("meta").eq("agent_name", "siti-ingest").maybeSingle();
+      state.last_outbound = error ? null : { sum, hb: sh?.meta || {} };
+    } catch { state.last_outbound = null; }
   }
   const selftests = pages.filter((p) => p.dry).length;
   if (selftests) state.selftest_ok = new Date().toISOString();
