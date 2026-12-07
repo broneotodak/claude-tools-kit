@@ -126,8 +126,8 @@ const RULES = [
   })],
   [(k) => k.startsWith("vault:bulk:"), () => ({
     headline: "Someone is copying many secrets from the password safe",
-    means: "One key read a whole batch of secrets in a few minutes. Normal is a handful. This is what a thief does.",
-    todo: "If this was not you or Claude, tell Claude Code immediately.",
+    means: "One key read more different secrets in a few minutes than its alarm line allows. A thief copies everything; a scheduled job repeats the same set every day.",
+    todo: "Tell Claude Code. It checks whether the secrets are the key's usual set from its usual address (then it is a false alarm and the line is raised), or something new (then the key is rotated).",
   })],
   [(k) => k.startsWith("vault:never:"), () => ({
     headline: "A public-facing program opened the password safe",
