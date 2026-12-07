@@ -39,6 +39,7 @@ import { funnelExposed } from "./funnel-exposed.mjs";
 import { tierFor, wireLabel } from "./iw-tier.mjs";
 import { plainify } from "./iw-plain.mjs";
 import { bulkLimit } from "./iw-vault-limit.mjs";
+import { sitiLineState } from "./iw-siti-line.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -568,9 +569,14 @@ async function checkBrain() {
   out.watchdog = wd ? (ago(wd.reported_at) > 40 ? `stale (${ago(wd.reported_at)} min)` : "fresh") : "missing";
   if (wd && ago(wd.reported_at) > 40) await page("watchdog:stale", "⚠️", "second watcher on neo-twin is silent", `watchdog-twin last reported ${ago(wd.reported_at)} min ago. If neo-twin is down, the SMS fallback for an EdgeXpert outage is gone too.\nCheck: ssh root@neo-twin, /root/.naca/watchdog/watchdog.log.`, { cooldownH: 6 });
   const { data: wl } = await brain.from("agent_heartbeats").select("reported_at,meta").eq("agent_name", "wa-line-watch").maybeSingle();
-  const lineState = wl?.meta?.line_state || "?";
-  out.siti_line = ago(wl?.reported_at) > 20 ? `stale (${ago(wl?.reported_at)} min)` : lineState;
-  if (out.siti_line !== "up") await page("siti:line", "⚠️", `Siti WhatsApp line is ${out.siti_line}`, "wa-line-watch says the line is not up (its own alerts went to Hermes, which is gone). Sent by e-mail because Siti cannot deliver right now.", { cooldownH: 2, channel: "email" });
+  // Siti's own sender now reports honestly when WhatsApp has logged her device out (siti-ingest link-state, Dec 2026); that beats
+  // the watcher's guess. The line watcher is the second opinion (log patterns + restart attempts).
+  const { data: si } = await brain.from("agent_heartbeats").select("reported_at,meta").eq("agent_name", "siti-ingest").maybeSingle();
+  const line = sitiLineState({ wl, si });
+  out.siti_line = line.state;
+  // CRITICAL on purpose (4-7 Dec 2026): as a warning this went by e-mail only, every 2 h for 3 days, to a mailbox Neo does not
+  // read, while Siti was the only way anything else could reach him. Critical pages also go by SMS. Not snoozable.
+  if (line.state !== "up") await page("siti:line", "🚨", `Siti WhatsApp line is ${line.state}`, `Siti cannot send or receive WhatsApp. State: ${line.state}${line.detail ? ` — ${line.detail}` : ""}.\nThis page does NOT go through Siti: it comes by SMS and e-mail because her own line is what is down.\n${line.loggedOut ? "A restart cannot fix a logged-out device. Re-link: SIM in the Oppo with WhatsApp signed in as +60126714634, then on the Mac `! ~/bin/siti-qr` and scan (Linked devices), or ask Claude Code. Runbook: neo-kb Systems/WhatsApp.md." : "Check pm2 siti-ingest and ~/.pm2/logs/siti-ingest-error.log on EdgeXpert, or ask Claude Code. Runbook: neo-kb Systems/WhatsApp.md."}`, { cooldownH: 3, channel: "email", level: "critical" });
   return out;
 }
 

@@ -29,6 +29,7 @@
 
 import { readFileSync, writeFileSync, mkdirSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { classifyLine, verdictFromEvents } from './verdict.mjs';
 
 const HOME = '/home/neo';
 const OUT_LOG = process.env.WLW_OUT_LOG || `${HOME}/.pm2/logs/siti-ingest-out.log`;
@@ -77,28 +78,14 @@ function parseTs(line) {
   return m ? new Date(m[1]).getTime() : null;
 }
 
-const PATTERNS = [
-  { re: /wacli connected as/, kind: 'up' },
-  { re: /Successfully authenticated/, kind: 'up' },
-  { re: /send_result: OK/, kind: 'up' },
-  { re: /send_result: FAIL .*websocket not connected/, kind: 'down' },
-  { re: /StreamReplaced/, kind: 'down' },
-  // WA servers force-retire old whatsmeow client versions (~every few months).
-  // 2026-08-25: 13h outage where pm2 restarts could never help — needs a rebuild.
-  { re: /Client outdated \(405\)/, kind: 'down', tag: 'outdated' },
-  { re: /Error reading from websocket/, kind: 'transient' },
-];
-
 function collectEvents() {
   const events = [];
   for (const text of [tailFile(OUT_LOG), tailFile(ERR_LOG)]) {
     for (const line of text.split('\n')) {
-      for (const { re, kind, tag } of PATTERNS) {
-        if (re.test(line)) {
-          const ts = parseTs(line);
-          if (ts) events.push({ ts, kind, tag, line: line.slice(0, 160) });
-          break;
-        }
+      const c = classifyLine(line);
+      if (c) {
+        const ts = parseTs(line);
+        if (ts) events.push({ ts, kind: c.kind, tag: c.tag, line: line.slice(0, 160) });
       }
     }
   }
@@ -111,23 +98,6 @@ async function healthz() {
     const r = await fetch('http://127.0.0.1:3501/healthz', { signal: AbortSignal.timeout(3000) });
     return await r.json();
   } catch { return null; }
-}
-
-// verdict: {state: 'up'|'down'|'unknown', reason, since}
-function verdictFromEvents(events, hz) {
-  if (hz && hz.wacli === false) return { state: 'down', reason: 'wacli child process dead (healthz wacli:false)', since: Date.now() };
-  if (!events.length) {
-    if (hz === null && !process.env.WLW_OUT_LOG) return { state: 'down', reason: 'send API unreachable and no log events', since: Date.now() };
-    return { state: 'unknown', reason: 'no recognizable log events', since: null };
-  }
-  const last = events[events.length - 1];
-  if (last.kind === 'up') return { state: 'up', reason: 'last event healthy', since: last.ts };
-  if (last.kind === 'down') return { state: 'down', reason: `definitive: ${last.line.replace(/^\S+ /, '')}`, since: last.ts };
-  // transient socket error — grace for whatsmeow's own reconnect
-  if (Date.now() - last.ts > TRANSIENT_GRACE_MS) {
-    return { state: 'down', reason: `socket error with no reconnect for ${Math.round((Date.now() - last.ts) / 60000)} min`, since: last.ts };
-  }
-  return { state: 'up', reason: 'transient socket error within grace window', since: last.ts };
 }
 
 // ── hermes alert + heartbeat (both via neo-brain REST) ─────────────────────
@@ -199,7 +169,7 @@ function rebuildWacli() {
 const state = loadState();
 const hz = await healthz();
 const events = collectEvents();
-const v = verdictFromEvents(events, hz);
+const v = verdictFromEvents(events, hz, { hasOutLogOverride: !!process.env.WLW_OUT_LOG });
 log(`line=${v.state} reason="${v.reason}"`);
 
 if (process.env.WLW_TEST_ALERT === '1') {
@@ -210,6 +180,8 @@ if (v.state === 'down') {
   const downSince = state.downSince || v.since || Date.now();
   // Client-outdated (405) since this outage began → restarts can never fix it.
   const outdated = events.some((e) => e.tag === 'outdated' && e.ts >= downSince - 60000);
+  // Logged out by WhatsApp (4-7 Dec 2026): a restart can never fix it, only a QR re-link by a human. Tell a human instead.
+  const loggedOut = v.tag === 'logged_out' || events.some((e) => e.tag === 'logged_out' && e.ts >= downSince - 60000);
   let restarted = false, recovered = false, rebuilt = false, rebuildError = null;
 
   const waitForUp = async (sinceTs) => {
@@ -229,7 +201,7 @@ if (v.state === 'down') {
       try { rebuildWacli(); rebuilt = true; } catch (e) { rebuildError = e.message; log('405 self-heal failed:', e.message); }
       if (rebuilt) await waitForUp(state.lastRebuildAt);
     }
-  } else if (!DRY && Date.now() - (state.lastRestartAt || 0) > RESTART_COOLDOWN_MS) {
+  } else if (!loggedOut && !DRY && Date.now() - (state.lastRestartAt || 0) > RESTART_COOLDOWN_MS) {
     log('auto-restarting siti-ingest...');
     try { execFileSync(PM2, ['restart', 'siti-ingest'], { timeout: 60000 }); restarted = true; } catch (e) { log('pm2 restart failed:', e.message); }
     state.lastRestartAt = Date.now();
@@ -250,10 +222,11 @@ if (v.state === 'down') {
       const rebuildNote = rebuildError
         ? `Auto-rebuild attempt FAILED (${String(rebuildError).slice(0, 120)}). `
         : (rebuilt ? 'Auto-rebuild swapped the binary but the line has not come up yet. ' : '');
-      const runbook = outdated
+      const relink = "WhatsApp unlinked Siti's device — a restart cannot fix it. Put Siti's SIM in a phone with WhatsApp signed in as her number, then on the Mac run `! ~/bin/siti-qr` and scan (Linked devices), or ask Claude Code. Runbook: neo-kb Systems/WhatsApp.md.";
+      const runbook = loggedOut ? relink : outdated
         ? 'WhatsApp retired this wacli client version (405) — pm2 restart CANNOT fix this. Runbook: ssh edge → cd /home/neo/naca/nclaw-wacli → PATH=/home/neo/go-sdk/go/bin:$PATH GOTOOLCHAIN=auto go get go.mau.fi/whatsmeow@latest && go build -o nclaw-wacli.new . → pm2 stop siti-ingest → backup old binary, mv nclaw-wacli.new nclaw-wacli → pm2 restart siti-ingest. session.db stays, no re-QR. Ref: neo-brain e5d292d8 / neo-kb Systems/WhatsApp.md.'
         : 'Runbook: ssh edge → pm2 restart siti-ingest → check ~/.pm2/logs/siti-ingest-out.log for "wacli connected as".';
-      await hermesAlert(`🚨 Siti WA line is DOWN (${v.reason}; since ~${fmtMYT(downSince)}). ${outdated ? rebuildNote : extra + ' '}${runbook}`);
+      await hermesAlert(`🚨 Siti WA line is DOWN (${v.reason}; since ~${fmtMYT(downSince)}). ${loggedOut ? '' : (outdated ? rebuildNote : extra + ' ')}${runbook}`);
       state.lastAlertAt = Date.now();
     }
     Object.assign(state, { lastState: 'down', downSince });
@@ -268,7 +241,8 @@ if (v.state === 'down') {
 
 saveState(state);
 await heartbeat(v.state === 'down' ? 'alerting' : 'ok', {
-  line_state: v.state, reason: v.reason,
+  // 'logged_out' (not 'down') so intrusion-watch can say what to do; it escalates any non-'up' state to SMS + e-mail.
+  line_state: v.state === 'down' && v.tag === 'logged_out' ? 'logged_out' : v.state, reason: v.reason,
   last_event_at: events.length ? new Date(events[events.length - 1].ts).toISOString() : null,
   healthz: hz,
 });
