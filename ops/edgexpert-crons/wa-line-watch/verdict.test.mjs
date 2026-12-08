@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyLine, verdictFromEvents } from "./verdict.mjs";
+import { classifyLine, verdictFromEvents, pm2Env } from "./verdict.mjs";
 
 const NOW = Date.parse("2026-12-04T06:00:00Z");
 const ev = (kind, tag, minsAgo = 1) => ({ ts: NOW - minsAgo * 60000, kind, tag, line: `x ${kind}` });
@@ -30,4 +30,11 @@ test("a later re-pair ('up') clears it; transient errors keep their grace window
   assert.equal(verdictFromEvents([ev("transient", undefined, 10)], { wacli: true }, { now: NOW }).state, "down");
   const d = verdictFromEvents([ev("up")], { wacli: false }, { now: NOW });
   assert.equal(d.state, "down"); assert.equal(d.tag, undefined);
+});
+
+test("pm2Env puts node first on cron's bare PATH (pm2 needs `env node`) without duplicating it or losing the rest", () => {
+  const e = pm2Env({ PATH: "/usr/bin:/bin", HOME: "/home/neo" }, "/n/bin");
+  assert.equal(e.PATH, "/n/bin:/usr/bin:/bin"); assert.equal(e.HOME, "/home/neo");
+  assert.equal(pm2Env({ PATH: "/n/bin:/usr/bin" }, "/n/bin").PATH, "/n/bin:/usr/bin");
+  assert.equal(pm2Env({}, "/n/bin").PATH, "/n/bin:/usr/bin:/bin");
 });

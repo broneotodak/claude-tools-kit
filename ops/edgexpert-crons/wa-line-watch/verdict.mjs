@@ -49,3 +49,13 @@ export function verdictFromEvents(events, hz, { now = Date.now(), transientGrace
   }
   return { state: 'up', reason: 'transient socket error within grace window', since: last.ts };
 }
+
+/**
+ * The environment pm2 needs when this runs from cron. pm2's own script starts with `#!/usr/bin/env node`; cron's PATH
+ * (/usr/bin:/bin) has no node, so every `pm2 stop|restart` from here failed — including the 405 self-heal on 8 Dec 2026, which
+ * built a new WhatsApp client and then could not stop siti-ingest to swap it in (Siti stayed down ~4 h until it was done by hand).
+ */
+export function pm2Env(base = process.env, nodeBinDir = '/home/neo/.nvm/versions/node/v20.20.2/bin') {
+  const rest = String(base.PATH || '/usr/bin:/bin').split(':').filter((p) => p && p !== nodeBinDir);
+  return { ...base, PATH: [nodeBinDir, ...rest].join(':') };
+}
