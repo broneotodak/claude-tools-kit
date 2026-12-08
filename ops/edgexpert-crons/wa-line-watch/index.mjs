@@ -29,7 +29,7 @@
 
 import { readFileSync, writeFileSync, mkdirSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { classifyLine, verdictFromEvents } from './verdict.mjs';
+import { classifyLine, verdictFromEvents, pm2Env } from './verdict.mjs';
 
 const HOME = '/home/neo';
 const OUT_LOG = process.env.WLW_OUT_LOG || `${HOME}/.pm2/logs/siti-ingest-out.log`;
@@ -158,10 +158,10 @@ function rebuildWacli() {
   execFileSync(GO, ['build', '-o', 'nclaw-wacli.new', '.'], { cwd: WACLI_DIR, env, timeout: 600000 });
   // Build succeeded — only now touch the running setup.
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
-  execFileSync(PM2, ['stop', 'siti-ingest'], { timeout: 60000 });
+  execFileSync(PM2, ['stop', 'siti-ingest'], { timeout: 60000, env: pm2Env() });
   execFileSync('/usr/bin/mv', [`${WACLI_DIR}/nclaw-wacli`, `${WACLI_DIR}/nclaw-wacli.bak-auto-${stamp}`]);
   execFileSync('/usr/bin/mv', [`${WACLI_DIR}/nclaw-wacli.new`, `${WACLI_DIR}/nclaw-wacli`]);
-  execFileSync(PM2, ['restart', 'siti-ingest'], { timeout: 60000 });
+  execFileSync(PM2, ['restart', 'siti-ingest'], { timeout: 60000, env: pm2Env() });
   log('405 self-heal: binary swapped, siti-ingest restarted');
 }
 
@@ -203,7 +203,7 @@ if (v.state === 'down') {
     }
   } else if (!loggedOut && !DRY && Date.now() - (state.lastRestartAt || 0) > RESTART_COOLDOWN_MS) {
     log('auto-restarting siti-ingest...');
-    try { execFileSync(PM2, ['restart', 'siti-ingest'], { timeout: 60000 }); restarted = true; } catch (e) { log('pm2 restart failed:', e.message); }
+    try { execFileSync(PM2, ['restart', 'siti-ingest'], { timeout: 60000, env: pm2Env() }); restarted = true; } catch (e) { log('pm2 restart failed:', e.message); }
     state.lastRestartAt = Date.now();
     if (restarted) await waitForUp(state.lastRestartAt);
   }
