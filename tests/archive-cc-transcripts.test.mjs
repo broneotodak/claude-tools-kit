@@ -71,3 +71,17 @@ test('listFiles skips names that would break the list (newline) and returns sort
   const d = mkdtempSync(join(tmpdir(), 'lf-')); writeFileSync(join(d, 'b.jsonl'), ''); writeFileSync(join(d, 'a.jsonl'), '');
   assert.deepEqual(listFiles(d), ['a.jsonl', 'b.jsonl']);
 });
+
+test('a file that grows while it is being copied (the live session) does not fail the run and is re-sent next time', async () => {
+  const src = makeSrc(), dest = join(base, 'nas-' + Math.random().toString(16).slice(2), 'projects'); const logs = [];
+  const r1 = await archive({ src, host: 'fake', dest, log: (m) => logs.push(m), beforeSend: async () => { writeFileSync(join(src, '-Users-x', 'aaa.jsonl'), '{"type":"user","text":"hello"}\n{"more":"growing"}\n'); } });
+  assert.equal(r1.ok, true, JSON.stringify(logs)); assert.equal(r1.sent, 2); assert.deepEqual(r1.inFlux, ['-Users-x/aaa.jsonl']);
+  assert.ok(logs.some((m) => /changed while being copied/.test(m)));
+  const r2 = await archive({ src, host: 'fake', dest }); assert.equal(r2.sent, 1);                     // the final version goes at the next run
+  assert.equal(readFileSync(join(dest, '-Users-x', 'aaa.jsonl'), 'utf8').split('\n').length, 3);
+  const r3 = await archive({ src, host: 'fake', dest }); assert.equal(r3.sent, 0);
+});
+test('the tar side is told not to create Mac "._" twin files', async () => {
+  const code = readFileSync(new URL('../tools/archive-cc-transcripts.mjs', import.meta.url), 'utf8');
+  assert.match(code, /COPYFILE_DISABLE: '1'/);
+});
