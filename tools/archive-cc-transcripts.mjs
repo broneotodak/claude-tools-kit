@@ -63,34 +63,39 @@ const run = (cmd, args, input) => new Promise((resolve) => {
 });
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
-export async function archive({ src, host = DEFAULT_HOST, dest = DEFAULT_DEST, dryRun = false, log = () => {} }) {
+export async function archive({ src, host = DEFAULT_HOST, dest = DEFAULT_DEST, dryRun = false, log = () => {}, beforeSend = null }) {
   const files = listFiles(src);
   const local = new Map();
-  for (const rel of files) { const p = join(src, rel); local.set(rel, { hash: await sha256File(p), size: statSync(p).size }); }
+  for (const rel of files) { const p = join(src, rel); const st = statSync(p); local.set(rel, { hash: await sha256File(p), size: st.size, mtimeMs: st.mtimeMs }); }
   const ssh = (cmd, input) => run('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', host, cmd], input);
   const rm = await ssh(`mkdir -p ${shq(dest)} && chmod 700 ${shq(dest)} && cat ${shq(dest)}/MANIFEST.tsv 2>/dev/null; true`);
   if (rm.code !== 0) { log(`NAS unreachable (${rm.err.trim().slice(0, 120)}); will retry at the next run`); return { ok: false, code: 3, reason: 'unreachable' }; }
   const remote = parseManifest(rm.out);
   const send = diffManifest(local, remote);
+  if (beforeSend) await beforeSend({ send });
   log(`local files ${local.size}, on NAS ${remote.size}, to send ${send.length}`);
   if (!send.length || dryRun) return { ok: true, code: 0, sent: 0, wouldSend: send.length, files: send };
   // tar over ssh: BOTH ends must succeed
-  const tar = spawn('tar', ['-cf', '-', '-C', src, '-T', '-'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const tar = spawn('tar', ['-cf', '-', '-C', src, '-T', '-'], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });   // COPYFILE_DISABLE: no '._name' AppleDouble twins (found 12 Dec 2026: it doubled the file count)
   const rx = spawn('ssh', ['-o', 'BatchMode=yes', host, `umask 077 && tar -xf - -C ${shq(dest)} --no-same-owner`], { stdio: ['pipe', 'pipe', 'pipe'] });
   tar.stdout.pipe(rx.stdin); tar.stdin.end(send.join('\n') + '\n');
   let terr = '', rerr = ''; tar.stderr.on('data', (d) => (terr += d)); rx.stderr.on('data', (d) => (rerr += d));
   const [tc, rc] = await Promise.all([new Promise((r) => tar.on('close', r)), new Promise((r) => rx.on('close', r))]);
   if (tc !== 0 || rc !== 0) { log(`transfer failed (tar ${tc}, remote ${rc}): ${(terr + rerr).trim().slice(0, 200)}`); return { ok: false, code: 1, reason: 'transfer' }; }
-  // verify on the NAS side by hash, only then record in the manifest
-  const check = send.map((rel) => `${local.get(rel).hash}  ${rel}`).join('\n') + '\n';
-  const v = await ssh(`cd ${shq(dest)} && sha256sum -c --quiet -`, check);
+  // a file that grew while we were copying it (the LIVE session's transcript) cannot match its earlier hash: leave it out of verification and
+  // the manifest, so the next run (the SessionEnd hook) sends the final version. Everything else must still verify.
+  const inFlux = send.filter((rel) => { try { const st = statSync(join(src, rel)); return st.size !== local.get(rel).size || st.mtimeMs !== local.get(rel).mtimeMs; } catch { return true; } });
+  if (inFlux.length) log(`${inFlux.length} file(s) changed while being copied (a live session): will be re-sent at the next run`);
+  const stable = send.filter((rel) => !inFlux.includes(rel));
+  const check = stable.map((rel) => `${local.get(rel).hash}  ${rel}`).join('\n') + '\n';
+  const v = stable.length ? await ssh(`cd ${shq(dest)} && sha256sum -c --quiet -`, check) : { code: 0, out: '', err: '' };
   if (v.code !== 0) { log(`verification FAILED on the NAS: ${(v.out + v.err).trim().slice(0, 300)}`); return { ok: false, code: 1, reason: 'verify' }; }
-  for (const rel of send) remote.set(rel, local.get(rel));
+  for (const rel of stable) remote.set(rel, local.get(rel));
   const w = await ssh(`cat > ${shq(dest)}/MANIFEST.tsv.new && mv ${shq(dest)}/MANIFEST.tsv.new ${shq(dest)}/MANIFEST.tsv && chmod 600 ${shq(dest)}/MANIFEST.tsv`, serializeManifest(remote));
   if (w.code !== 0) { log(`could not write the manifest: ${w.err.trim().slice(0, 150)}`); return { ok: false, code: 1, reason: 'manifest' }; }
-  const bytes = send.reduce((s, rel) => s + local.get(rel).size, 0);
-  log(`sent ${send.length} file(s), ${(bytes / 1048576).toFixed(1)} MB, all verified by SHA-256 on the NAS`);
-  return { ok: true, code: 0, sent: send.length, bytes, files: send };
+  const bytes = stable.reduce((s, rel) => s + local.get(rel).size, 0);
+  log(`sent ${stable.length} file(s), ${(bytes / 1048576).toFixed(1)} MB, all verified by SHA-256 on the NAS${inFlux.length ? `; ${inFlux.length} still changing, left for the next run` : ''}`);
+  return { ok: true, code: 0, sent: stable.length, bytes, files: stable, inFlux };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
