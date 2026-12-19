@@ -30,6 +30,7 @@
 import { readFileSync, writeFileSync, mkdirSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { classifyLine, verdictFromEvents, pm2Env } from './verdict.mjs';
+import { mediaVerdict } from './media-watch.mjs';
 
 const HOME = '/home/neo';
 const OUT_LOG = process.env.WLW_OUT_LOG || `${HOME}/.pm2/logs/siti-ingest-out.log`;
@@ -238,6 +239,13 @@ if (v.state === 'down') {
   }
   Object.assign(state, { lastState: 'up', downSince: null });
 }
+
+// Media saving (photos / voice notes) — separate from the WhatsApp line itself. Never lets this check break the line check.
+try {
+  const mv = mediaVerdict(hz, state);
+  Object.assign(state, mv.state);
+  if (mv.alert) await hermesAlert(mv.alert);
+} catch (e) { log('media-watch error:', e.message); }
 
 saveState(state);
 await heartbeat(v.state === 'down' ? 'alerting' : 'ok', {
