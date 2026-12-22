@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { decide, markDelivered, alertText, DEFAULTS } from './decide.mjs';
-import { probe, sendWhatsApp, run } from './index.mjs';
+// Tests must never write into the real watchdog log/state: point them at a temp dir BEFORE index.mjs is loaded.
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+process.env.BDW_STATE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bdw-test-')), 'state.json');
+const { probe, sendWhatsApp, run } = await import('./index.mjs');
 
 const T0 = Date.UTC(2026, 11, 21, 2, 0, 0), MIN = 60000;
 const DOWN = { ok: false, kind: 'dns', detail: 'DNS ENOTFOUND' }, UP = { ok: true };
