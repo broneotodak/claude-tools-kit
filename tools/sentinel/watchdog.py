@@ -25,6 +25,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -34,6 +35,13 @@ ENV_FILE = os.environ.get("WATCHDOG_ENV", os.path.join(DIR, ".env"))
 CFG_FILE = os.path.join(DIR, "config.json")
 STATE_FILE = os.path.join(DIR, "state.json")
 NAME = os.environ.get("WATCHDOG_NAME", "watchdog-twin")
+# Local, root-only copy of the Twilio SMS login (22-24 Dec 2026). WHY: on 21 Dec 2026 neo-brain was paused for ~6 h; this watcher noticed
+# at once and tried to SMS Neo every 10 minutes, but every attempt failed because the Twilio login was fetched FROM neo-brain's vault at
+# send time ("SMS failed: Name or service not known"). A watcher that must work when the database is down cannot depend on the database
+# for the one secret it needs to speak. The copy is refreshed from the vault (at most once a day, only while the database is up).
+CRED_CACHE = os.path.join(DIR, "twilio.json")
+CRED_MAX_AGE_H = 24
+SMS_PREFIX = os.environ.get("WATCHDOG_SMS_PREFIX", "NACA watchdog (neo-twin): ")   # a test run sets "[TEST - NOT A REAL ALERT] "
 NEO_SELF = "00000000-0000-0000-0000-000000000001"
 COOLDOWN_H = 6
 CHECKS = [  # agent_name, max age (min), plain-English label
@@ -65,6 +73,36 @@ def http(url, method="GET", headers=None, body=None, timeout=20):
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.status, r.read().decode()
+
+
+def read_cred_cache():
+    try:
+        d = json.load(open(CRED_CACHE))
+        return d if d.get("sid") and d.get("token") else {}
+    except Exception:
+        return {}
+
+
+def write_cred_cache(sid, token):
+    """Atomic, mode 0600 from the first byte (never world-readable, even briefly). Never logs the values."""
+    tmp = CRED_CACHE + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"sid": sid, "token": token, "saved_at": time.time()}, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, CRED_CACHE)
+
+
+def fetch_twilio_from_vault(url, H):
+    def cred(t):
+        body = json.dumps({"p_owner_id": NEO_SELF, "p_service": "twilio", "p_credential_type": t, "p_environment": "production"}).encode()
+        _, out = http(f"{url}/rest/v1/rpc/get_credential", "POST", H, body)
+        rows_ = json.loads(out)
+        return rows_[0]["credential_value"] if rows_ else None
+    sid, tok = cred("account_sid"), cred("auth_token")
+    if sid and tok:
+        write_cred_cache(sid, tok)
+    return sid, tok
 
 
 def main():
@@ -117,20 +155,27 @@ def main():
         if not frm or not to:
             log("no sms_from/sms_to in config.json — cannot SMS")
             return False
-        def cred(t):
-            body = json.dumps({"p_owner_id": NEO_SELF, "p_service": "twilio", "p_credential_type": t, "p_environment": "production"}).encode()
-            _, out = http(f"{url}/rest/v1/rpc/get_credential", "POST", H, body)
-            rows_ = json.loads(out)
-            return rows_[0]["credential_value"] if rows_ else None
-        try:
-            sid, tok = cred("account_sid"), cred("auth_token")
-            import base64
+        import base64
+
+        def send_with(sid, tok):
             auth = "Basic " + base64.b64encode(f"{sid}:{tok}".encode()).decode()
             body = urllib.parse.urlencode({"From": frm, "To": to, "Body": text[:300]}).encode()
             code, _ = http(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json", "POST", {"Authorization": auth, "Content-Type": "application/x-www-form-urlencoded"}, body)
             return code in (200, 201)
+
+        try:
+            c = read_cred_cache()
+            if c:
+                try:
+                    return send_with(c["sid"], c["token"])     # works with neo-brain down: no database call at all
+                except urllib.error.HTTPError as e:
+                    if e.code not in (401, 403):
+                        raise
+                    log("SMS: local Twilio login refused (rotated?) — trying the vault")
+            sid, tok = fetch_twilio_from_vault(url, H)         # no local copy yet, or it was refused: needs neo-brain
+            return bool(sid and tok) and send_with(sid, tok)
         except Exception as e:
-            log(f"SMS failed: {e}")
+            log(f"SMS failed: {type(e).__name__}: {str(e)[:120]}")
             return False
 
     sent = 0
@@ -139,14 +184,14 @@ def main():
         state["active"][k] = True
         if now - last < COOLDOWN_H * 3600:
             continue
-        if sms(f"NACA watchdog (neo-twin): {text}"):
+        if sms(f"{SMS_PREFIX}{text}"):
             state["last_alerts"][k] = now
             sent += 1
             log(f"SMS sent: {k}")
     for k in list(state["active"].keys()):
         if state["active"].get(k) and k not in problems:
             state["active"][k] = False
-            if sms(f"NACA watchdog (neo-twin): back to normal — {k.split(':')[-1]} is reporting again."):
+            if sms(f"{SMS_PREFIX}back to normal — {k.split(':')[-1]} is reporting again."):
                 log(f"recovery SMS: {k}")
 
     if not DRY:
@@ -155,6 +200,16 @@ def main():
             os.chmod(STATE_FILE, 0o600)
         except Exception:
             pass
+    # 2b. keep the local Twilio copy fresh: only while neo-brain answers, at most once a day (each vault read is audited)
+    if rows is not None and not DRY:
+        try:
+            c = read_cred_cache()
+            if not c or time.time() - float(c.get("saved_at", 0)) > CRED_MAX_AGE_H * 3600:
+                fetch_twilio_from_vault(url, H)
+                log("local Twilio login refreshed from the vault")
+        except Exception as e:
+            log(f"local Twilio refresh skipped: {type(e).__name__}")
+
     # 3. own heartbeat (only if neo-brain is reachable)
     if rows is not None and not DRY:
         meta = {"version": "watchdog-v1.0", "ages_min": ages, "problems": list(problems.keys()), "sms_sent": sent, "host": "neo-twin"}
