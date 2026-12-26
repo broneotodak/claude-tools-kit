@@ -7,7 +7,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 process.env.BDW_STATE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bdw-test-')), 'state.json');
-const { probe, sendWhatsApp, run } = await import('./index.mjs');
+const { probe, sendWhatsApp, sendPush, run } = await import('./index.mjs');
 
 const T0 = Date.UTC(2026, 11, 21, 2, 0, 0), MIN = 60000;
 const DOWN = { ok: false, kind: 'dns', detail: 'DNS ENOTFOUND' }, UP = { ok: true };
@@ -109,4 +109,25 @@ test('run(): down twice -> exactly one send; state persisted; failed send leaves
   let store2 = {}; const deps2 = { probeFn: async () => DOWN, load: () => store2, save: (s) => { store2 = s; } };
   await run({ ...deps2, now: T0, sendFn: async () => false }); await run({ ...deps2, now: T0 + 5 * MIN, sendFn: async () => false });
   assert.equal(store2.alertedAt ?? null, null, 'send failed, so not marked delivered');
+});
+
+test('push: no topic file = quiet false; with a topic it posts to ntfy with an urgent title; failure = false', async () => {
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bdw-ntfy-')), 'ntfy.json');
+  assert.equal(await sendPush('x', { file: f, dry: false }), false);
+  fs.writeFileSync(f, JSON.stringify({ topic: 'naca-test-topic' }));
+  const seen = [];
+  assert.equal(await sendPush('db down', { file: f, dry: false, fetchFn: async (u, o) => { seen.push({ u, o }); return { ok: true }; } }), true);
+  assert.equal(seen[0].u, 'https://ntfy.sh/naca-test-topic'); assert.equal(seen[0].o.headers.Priority, 'urgent'); assert.equal(seen[0].o.body, 'db down');
+  assert.equal(await sendPush('db down', { file: f, dry: false, fetchFn: async () => { throw new Error('net'); } }), false);
+  assert.equal(await sendPush('x', { file: f, dry: true, fetchFn: async () => { throw new Error('must not call'); } }), true);
+});
+test('run(): delivered if EITHER channel works (WhatsApp dead, push ok) and still retried if BOTH fail', async () => {
+  let store = {}; const deps = { probeFn: async () => DOWN, load: () => store, save: (s) => { store = s; } };
+  await run({ ...deps, now: T0, sendFn: async () => false, pushFn: async () => true });
+  await run({ ...deps, now: T0 + 5 * MIN, sendFn: async () => false, pushFn: async () => true });
+  assert.ok(store.alertedAt, 'push alone counts as delivered');
+  let s2 = {}; const d2 = { probeFn: async () => DOWN, load: () => s2, save: (s) => { s2 = s; } };
+  await run({ ...d2, now: T0, sendFn: async () => false, pushFn: async () => false });
+  await run({ ...d2, now: T0 + 5 * MIN, sendFn: async () => false, pushFn: async () => false });
+  assert.equal(s2.alertedAt ?? null, null);
 });

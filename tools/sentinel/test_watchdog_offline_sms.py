@@ -131,6 +131,32 @@ class T(unittest.TestCase):
     def test_sms_prefix_can_mark_a_test_run(self):
         self.assertTrue(W.SMS_PREFIX.startswith("NACA watchdog") or W.SMS_PREFIX.startswith("[TEST"))
 
+    def test_push_is_a_second_channel_and_counts_as_delivered_when_twilio_is_dead(self):
+        json.dump({"topic": "naca-test-topic"}, open(os.path.join(TMP, "ntfy.json"), "w"))
+        W.write_cred_cache("ACcache", "tokcache")
+        pushed = []
+        real_urlopen = W.urllib.request.urlopen
+        class R:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        W.urllib.request.urlopen = lambda req, timeout=15: (pushed.append(req.full_url), R())[1]
+        try:
+            f = Fake(brain_up=False, twilio_status=401)   # database down AND Twilio inactive: the real 21-24 Dec situation
+            self.run_main(f)
+        finally:
+            W.urllib.request.urlopen = real_urlopen
+        self.assertEqual(pushed, ["https://ntfy.sh/naca-test-topic"])
+        st = json.load(open(os.path.join(TMP, "state.json")))
+        self.assertIn("brain", st["last_alerts"], "push alone marks it delivered")
+
+    def test_no_topic_file_means_no_push_and_no_crash(self):
+        try:
+            os.remove(os.path.join(TMP, "ntfy.json"))
+        except FileNotFoundError:
+            pass
+        self.assertFalse(W.push("x"))
+
 
 if __name__ == "__main__":
     unittest.main()
