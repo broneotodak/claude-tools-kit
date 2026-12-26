@@ -23,6 +23,9 @@ const STATE_FILE = process.env.BDW_STATE || path.join(os.homedir(), '.brain-down
 const LOG_FILE = path.join(path.dirname(STATE_FILE), 'brain-down-watch.log');
 const DRY = process.env.BDW_DRY_RUN === '1';
 const TIMEOUT = Number(process.env.BDW_TIMEOUT_MS || 10_000);
+// Second channel (24 Dec 2026): a push to Neo's phone through ntfy.sh, a DIFFERENT vendor from WhatsApp/Twilio so one lapsed bill cannot silence every
+// alert at once. The topic name is the secret (random, 24 hex); it lives only in this root-readable file, never in code or logs.
+const NTFY_FILE = process.env.BDW_NTFY || path.join(path.dirname(STATE_FILE), 'ntfy.json');
 
 const log = (m) => { const line = `${new Date().toISOString()} ${m}`; console.log(line); try { mkdirSync(path.dirname(LOG_FILE), { recursive: true }); appendFileSync(LOG_FILE, line + '\n'); } catch { /* logging must not matter */ } };
 
@@ -44,6 +47,17 @@ export async function probe({ url = BRAIN_URL, key = KEY, timeoutMs = TIMEOUT, f
   }
 }
 
+/** One push to Neo's phone via ntfy. Returns true only when ntfy accepted it. No topic file = channel not set up = false (quietly). */
+export async function sendPush(text, { file = NTFY_FILE, fetchFn = fetch, dry = DRY } = {}) {
+  let cfg; try { cfg = JSON.parse(readFileSync(file, 'utf8')); } catch { return false; }
+  if (!cfg?.topic) return false;
+  if (dry) { log('[dry-run] would push to the phone'); return true; }
+  try {
+    const r = await fetchFn(`${cfg.server || 'https://ntfy.sh'}/${cfg.topic}`, { method: 'POST', headers: { Title: text.startsWith('✅') ? 'neo-brain is back' : 'neo-brain is DOWN', Priority: text.startsWith('✅') ? 'default' : 'urgent', Tags: text.startsWith('✅') ? 'white_check_mark' : 'rotating_light' }, body: text, signal: AbortSignal.timeout(15_000) });
+    return r.ok;
+  } catch (e) { log(`push failed: ${e?.name || 'error'}`); return false; }
+}
+
 /** One WhatsApp through Siti's local sender. Returns true only when Siti accepted it. */
 export async function sendWhatsApp(text, { base = SEND_BASE, token = TOKEN, to = TO, fetchFn = fetch, dry = DRY } = {}) {
   if (dry) { log(`[dry-run] would send to ${to}: ${text.replace(/\n/g, ' | ')}`); return true; }
@@ -57,12 +71,15 @@ export async function sendWhatsApp(text, { base = SEND_BASE, token = TOKEN, to =
 function loadState() { try { return JSON.parse(readFileSync(STATE_FILE, 'utf8')); } catch { return {}; } }
 function saveState(s) { try { mkdirSync(path.dirname(STATE_FILE), { recursive: true }); writeFileSync(STATE_FILE, JSON.stringify(s)); } catch (e) { log(`state save failed: ${e.message}`); } }
 
-export async function run({ now = Date.now(), probeFn = probe, sendFn = sendWhatsApp, load = loadState, save = saveState } = {}) {
+export async function run({ now = Date.now(), probeFn = probe, sendFn = sendWhatsApp, pushFn = sendPush, load = loadState, save = saveState } = {}) {
   const result = await probeFn();
   const { state, actions } = decide(load(), result, now);
   let st = state;
   for (const a of actions) {
-    const ok = await sendFn(a.text);
+    // Both channels, independently; delivered if EITHER got through (so a dead WhatsApp line or a dead push service never hides the alert).
+    const [wa, push] = await Promise.all([sendFn(a.text), pushFn(a.text)]);
+    const ok = wa || push;
+    log(`${a.type} whatsapp=${wa ? 'ok' : 'no'} push=${push ? 'ok' : 'no'}`);
     log(`${a.type} ${ok ? (DRY ? 'would be sent (dry-run, nothing left this machine)' : 'sent') : 'NOT sent (will retry next run)'}`);
     if (ok) st = markDelivered(st, a.type, now);
   }

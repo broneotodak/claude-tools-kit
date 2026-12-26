@@ -40,6 +40,7 @@ NAME = os.environ.get("WATCHDOG_NAME", "watchdog-twin")
 # send time ("SMS failed: Name or service not known"). A watcher that must work when the database is down cannot depend on the database
 # for the one secret it needs to speak. The copy is refreshed from the vault (at most once a day, only while the database is up).
 CRED_CACHE = os.path.join(DIR, "twilio.json")
+NTFY_FILE = os.path.join(DIR, "ntfy.json")   # {"topic": "<random>"}: second channel, a different vendor from Twilio (24 Dec 2026). The topic name is the secret.
 CRED_MAX_AGE_H = 24
 SMS_PREFIX = os.environ.get("WATCHDOG_SMS_PREFIX", "NACA watchdog (neo-twin): ")   # a test run sets "[TEST - NOT A REAL ALERT] "
 NEO_SELF = "00000000-0000-0000-0000-000000000001"
@@ -73,6 +74,22 @@ def http(url, method="GET", headers=None, body=None, timeout=20):
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.status, r.read().decode()
+
+
+def push(text):
+    """One push to Neo's phone via ntfy.sh. True only if ntfy accepted it; no topic file = channel not set up = False (quietly)."""
+    try:
+        cfg_ = json.load(open(NTFY_FILE))
+        topic = cfg_.get("topic")
+        if not topic:
+            return False
+        req = urllib.request.Request(f"{cfg_.get('server', 'https://ntfy.sh')}/{topic}", data=text[:900].encode(), method="POST",
+                                     headers={"Title": "NACA watchdog (neo-twin)", "Priority": "urgent", "Tags": "rotating_light"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return 200 <= r.status < 300
+    except Exception as e:
+        log(f"push failed: {type(e).__name__}")
+        return False
 
 
 def read_cred_cache():
@@ -147,7 +164,7 @@ def main():
                 problems["siti:line"] = f"Siti's WhatsApp line is {r['meta'].get('line_state')} (wa-line-watch). WhatsApp alerts cannot reach you right now."
 
     # 2. SMS via Twilio (creds from the vault RPC, numbers from config.json)
-    def sms(text):
+    def sms_twilio(text):
         if DRY:
             log(f"DRY SMS -> {text[:120]}")
             return True
@@ -177,6 +194,12 @@ def main():
         except Exception as e:
             log(f"SMS failed: {type(e).__name__}: {str(e)[:120]}")
             return False
+
+    def sms(text):
+        # Both channels, independently; delivered if EITHER got through, so a dead Twilio account cannot hide an alert.
+        a = sms_twilio(text)
+        b = True if DRY else push(text)
+        return a or b
 
     sent = 0
     for k, text in problems.items():
